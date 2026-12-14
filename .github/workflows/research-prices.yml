@@ -1,0 +1,41 @@
+name: Public research prices
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: [".github/workflows/research-prices.yml", "research/_tools/**"]
+  schedule:
+    - cron: "13 10 * * 1-5"
+
+concurrency: research-prices
+permissions:
+  contents: write
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: research/_tools
+      - name: Test quote rules
+        run: python3 -m unittest discover -s research/_tools
+      - name: Refresh only the data branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin refs/heads/research-quotes
+          parent="$(git rev-parse FETCH_HEAD)"
+          data="$RUNNER_TEMP/market.json"
+          git show "$parent:market.json" > "$data"
+          status=0
+          python3 research/_tools/refresh.py "$data" || status=$?
+          if [[ "$status" != 0 && "$status" != 2 ]]; then exit "$status"; fi
+          blob="$(git hash-object -w "$data")"
+          tree="$(printf '100644 blob %s\tmarket.json\n' "$blob" | git mktree)"
+          if [[ "$tree" != "$(git rev-parse "$parent^{tree}")" ]]; then
+            commit="$(git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit-tree "$tree" -p "$parent" -m 'Refresh verified public closing prices')"
+            git push origin "$commit:refs/heads/research-quotes"
+          fi
+          exit "$status"
